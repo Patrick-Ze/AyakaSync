@@ -2139,6 +2139,26 @@
     "item": "shattered_stability_anchor",
     "tier": 0
   },
+  "113094": {
+    "type": "boss",
+    "item": "eff_armor",
+    "tier": 0
+  },
+  "113095": {
+    "type": "boss",
+    "item": "eff_crown",
+    "tier": 0
+  },
+  "113096": {
+    "type": "boss",
+    "item": "eff_essence",
+    "tier": 0
+  },
+  "113097": {
+    "type": "element_2",
+    "item": "damaged_flint",
+    "tier": 0
+  },
   "114001": {
     "type": "wam",
     "item": "decarabian",

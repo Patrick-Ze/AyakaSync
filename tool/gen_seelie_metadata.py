@@ -141,7 +141,7 @@ if __name__ == "__main__":
 
     print("1. Generate test data for seelie inventory import")
     print("2. Generate metadata from seelie exported inventory")
-    print("3. Patch unknown items based on index.js")
+    print("3. Update new inventory items based on seelie's index.js")
     opt = input()
     if opt == "1":
         generate_test_data()
