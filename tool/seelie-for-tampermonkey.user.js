@@ -2,16 +2,24 @@
 // @name         Seelie背包物品同步
 // @namespace    http://seelie.me/
 // @version      2.0
-// @description  通过 AyakaSync 原始API获取背包与角色数据，在脚本内完成「米游社数字id -> seelie key/tier」映射后写入 localStorage；支持多UID配置、一次性导入所有账号、每次浏览器会话自动同步物品与角色天赋。
+// @description  通过 AyakaSync 获取背包与角色数据并自动同步到seelie
 // @author       Patrick-Ze
 // @match        https://seelie.me/*
 // @homepageURL  https://github.com/Patrick-Ze/AyakaSync
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @run-at       document-idle
 // ==/UserScript==
 
 // v2.0 说明：
+// - 配置项不再硬编码：API 地址与 UID 映射存入 GM_setValue 持久化存储，
+//   通过 Tampermonkey 右键菜单修改（配置UID / 修改API地址 / 清除UID配置）。
+// - 「配置UID」会先扫描 seelie 页面 localStorage 的 accounts 键获取除 main 以外的
+//   账号列表（main 自动包含），然后为每个账号 prompt 提示输入对应的游戏 UID。
+//   示例 accounts: ["account-2", "account-4", "account-5"]
 // - 物品改用原始API /inventory/raw/{uid}（返回米游社素材id的 [{id, num, lack_num}]），
 //   映射不再依赖服务端 metadata，而是在脚本内从 seelie 页面运行时目录解析
 //   （document.querySelector('#app')._vnode.component.data.items）。
@@ -24,17 +32,73 @@
     'use strict';
 
     // ====================================================================
-    // 1. 配置
+    // 1. 配置（持久化到 Tampermonkey 存储，通过右键菜单修改）
     // ====================================================================
 
-    // AyakaSync 服务地址
-    const API_BASE_URL = 'http://127.0.0.1:20928';
+    // GM 存储键名
+    const GM_KEY_API = 'seelie_api_base_url';   // AyakaSync 服务地址
+    const GM_KEY_UIDS = 'seelie_uid_config';    // { uid: [账号名, ...] }
 
-    // UID 到 localStorage 键名的映射表。每次点击按钮将导入所有配置的 UID。
-    const UID_CONFIG = {
-        "100000001": ["main"],
-        "100000002": ["account-2"]
-    };
+    // 默认值（仅在 GM 存储中尚无对应项时使用）
+    const DEFAULT_API_BASE_URL = 'http://127.0.0.1:20928';
+
+    function getApiBaseUrl() {
+        return GM_getValue(GM_KEY_API, DEFAULT_API_BASE_URL);
+    }
+
+    /** UID -> seelie 账号名数组 的映射，存 GM 存储 */
+    function getUidConfig() {
+        try {
+            const cfg = JSON.parse(GM_getValue(GM_KEY_UIDS, '{}'));
+            return (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) ? cfg : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function saveUidConfig(cfg) {
+        GM_setValue(GM_KEY_UIDS, JSON.stringify(cfg));
+    }
+
+    /**
+     * 扫描 seelie 页面 localStorage 的 accounts 键，返回全部需要配置的账号列表。
+     * accounts 示例: ["account-2", "account-4", "account-5"]（不含 main）
+     * main 是默认账号，始终包含在列表最前。
+     */
+    function getSeelieAccounts() {
+        let accounts = [];
+        try {
+            const raw = JSON.parse(localStorage.getItem('accounts') || '[]');
+            if (Array.isArray(raw)) {
+                accounts = raw.filter(a => typeof a === 'string' && a !== 'main');
+            }
+        } catch (e) {
+            console.warn('[Seelie Importer] 解析 localStorage.accounts 失败，仅配置 main 账号');
+        }
+        return ['main', ...accounts];
+    }
+
+    /**
+     * 读取 seelie 页面 localStorage 的 settings 键，提取 account_names
+     * （示例: {"main":"四月的纪念","account-2":"Eureka",...}），
+     * 返回「账号键名 -> 显示名」映射；键缺失或解析失败时返回空对象。
+     */
+    function getAccountDisplayNames() {
+        try {
+            const settings = JSON.parse(localStorage.getItem('settings') || '{}');
+            const names = settings && settings.account_names;
+            return (names && typeof names === 'object' && !Array.isArray(names)) ? names : {};
+        } catch (e) {
+            console.warn('[Seelie Importer] 解析 localStorage.settings 失败，账号将以键名显示');
+            return {};
+        }
+    }
+
+    /** 账号的展示文本：优先显示 settings.account_names 里的人可读名称，如 "main（四月的纪念）" */
+    function accountLabel(acc, displayNames) {
+        const name = displayNames && displayNames[acc];
+        return name && typeof name === 'string' ? `【${name}】(${acc})` : acc;
+    }
 
     // 按钮 ID
     const BUTTON_ID = 'seelie-api-importer-btn';
@@ -251,7 +315,7 @@
 
     async function syncInventoryForUID(uid, targetKeys, idMap) {
         if (!targetKeys || targetKeys.length === 0) return 'skipped';
-        const rawList = await gmFetchJson(`${API_BASE_URL}/inventory/raw/${uid}`);
+        const rawList = await gmFetchJson(`${getApiBaseUrl()}/inventory/raw/${uid}`);
         if (!Array.isArray(rawList)) {
             throw new Error('背包数据不是数组');
         }
@@ -409,7 +473,7 @@
 
     async function syncCharactersForUID(uid, accNames, runtime) {
         if (!accNames || accNames.length === 0) return 'skipped';
-        let rawCharacters = await gmFetchJson(`${API_BASE_URL}/characters/raw/${uid}`);
+        let rawCharacters = await gmFetchJson(`${getApiBaseUrl()}/characters/raw/${uid}`);
         // 兼容米游示信封格式 {retcode, data:{list}} 与裸数组两种返回
         if (rawCharacters && !Array.isArray(rawCharacters) && rawCharacters.data && Array.isArray(rawCharacters.data.list)) {
             rawCharacters = rawCharacters.data.list;
@@ -428,10 +492,12 @@
     // ====================================================================
 
     async function startAllImports() {
+        const UID_CONFIG = getUidConfig();
         const allUids = Object.keys(UID_CONFIG);
 
         if (allUids.length === 0) {
-            updateButton('error', '错误: UID配置为空');
+            updateButton('error', '错误: 未配置UID');
+            console.warn('[Seelie Importer] UID配置为空，请通过 Tampermonkey 右键菜单「关联Seelie账号与游戏UID」完成配置');
             sessionStorage.setItem(SESSION_SYNC_KEY, 'true');
             setTimeout(() => updateButton('normal', '同步背包与角色天赋'), 3000);
             return;
@@ -536,5 +602,121 @@
 
     // 在页面加载完成后创建按钮
     window.addEventListener('load', createImporterButton);
+
+    // ====================================================================
+    // 9. Tampermonkey 右键菜单：配置项管理（存 GM 存储，不硬编码）
+    // ====================================================================
+
+    /**
+     * 「配置UID」向导：
+     * 1. 扫描 seelie 页面 localStorage 的 accounts 键，得到除 main 以外的账号列表，
+     *    并在最前补上 main（示例: ["account-2", "account-4", "account-5"] -> 共 4 个账号）；
+     * 2. 为每个账号 prompt 提示输入对应的游戏 UID；
+     *    - 输入纯数字并确定 -> 绑定该 UID
+     *    - 输入留空并确定   -> 解除该账号的绑定（不参与同步）
+     *    - 点取消           -> 结束向导，保留已输入的部分
+     * 3. 按 UID 归并（多个账号可共用一个 UID，一次请求写入多个账号），存入 GM 存储。
+     */
+    function promptConfigureUids() {
+        const accounts = getSeelieAccounts();
+        const displayNames = getAccountDisplayNames();
+        const raw = localStorage.getItem('accounts');
+        if (raw == null) {
+            console.warn('[Seelie Importer] localStorage 中未找到 accounts 键（可能尚未在 seelie 创建过账号），仅配置 main');
+        }
+
+        const oldCfg = getUidConfig();
+        // 账号名 -> 当前绑定的 UID（取第一个命中的，用于 prompt 默认值）
+        const oldUidOf = {};
+        for (const [uid, accs] of Object.entries(oldCfg)) {
+            for (const acc of accs) {
+                if (!(acc in oldUidOf)) oldUidOf[acc] = uid;
+            }
+        }
+
+        // uid -> Set(账号名)，逐步构建新配置
+        const pending = {};
+        for (const acc of accounts) {
+            const def = oldUidOf[acc] || '';
+            const input = prompt(
+                `请输入seelie账号 ${accountLabel(acc, displayNames)} 关联的游戏UID：\n` +
+                `· 输入数字并确定 = 绑定\n· 留空并确定 = 解除绑定\n· 取消 = 结束配置（保留已输入项）\n`,
+                def
+            );
+            if (input === null) break; // 用户取消，结束向导
+            const trimmed = input.trim();
+            if (trimmed === '') {
+                continue; // 留空 = 解除绑定：不加入新配置即可
+            }
+            if (!/^\d{1,10}$/.test(trimmed)) {
+                alert(`"${trimmed}" 不是有效的UID（应为纯数字），账号 ${accountLabel(acc, displayNames)} 本次未修改，向导继续。`);
+                if (oldUidOf[acc]) {
+                    (pending[oldUidOf[acc]] ||= new Set()).add(acc);
+                }
+                continue;
+            }
+            (pending[trimmed] ||= new Set()).add(acc);
+        }
+
+        // 归并为 { uid: [账号名, ...] } 并保存（GM 存储里仍存键名 main/account-x）
+        const newCfg = {};
+        for (const [uid, accs] of Object.entries(pending)) {
+            newCfg[uid] = [...accs];
+        }
+        saveUidConfig(newCfg);
+
+        const lines = Object.entries(newCfg).map(([uid, accs]) => `  ${uid} -> ${accs.map(a => accountLabel(a, displayNames)).join(', ')}`);
+        alert(
+            `UID配置已保存${lines.length ? '：\n' + lines.join('\n') : '（当前为空，不会执行同步）'}\n\n` +
+            `账号列表来源: localStorage.accounts${raw == null ? '（未找到，仅含 main）' : `: ${accounts.map(a => accountLabel(a, displayNames)).join(', ')}`}`
+        );
+        console.log('[Seelie Importer] UID配置已更新:', newCfg);
+    }
+
+    /** 「修改API地址」：prompt 输入 AyakaSync 服务地址，留空恢复默认值 */
+    function promptEditApiUrl() {
+        const current = getApiBaseUrl();
+        const input = prompt(
+            'AyakaSync 服务地址：\n（留空并确定 = 恢复默认值）',
+            current
+        );
+        if (input === null) return; // 取消不改动
+        const trimmed = input.trim().replace(/\/+$/, '');
+        if (trimmed === '') {
+            GM_setValue(GM_KEY_API, DEFAULT_API_BASE_URL);
+            alert(`API地址已恢复默认: ${DEFAULT_API_BASE_URL}`);
+        } else if (/^https?:\/\//.test(trimmed)) {
+            GM_setValue(GM_KEY_API, trimmed);
+            alert(`API地址已保存: ${trimmed}`);
+        } else {
+            alert(`"${trimmed}" 不是有效的地址（需以 http:// 或 https:// 开头），未保存。`);
+        }
+    }
+
+    /** 「清除UID配置」：清空所有 UID 绑定 */
+    function clearUidConfig() {
+        if (!confirm('确定清除全部 UID 配置吗？（API 地址不受影响）')) return;
+        saveUidConfig({});
+        alert('UID配置已清空。可通过菜单「配置UID」重新配置。');
+        console.log('[Seelie Importer] UID配置已清空');
+    }
+
+    /** 「查看当前配置」 */
+    function showCurrentConfig() {
+        const displayNames = getAccountDisplayNames();
+        const accounts = getSeelieAccounts();
+        alert(
+            `当前配置（存于 Tampermonkey 存储）：\n\n` +
+            `API地址: ${getApiBaseUrl()}\n` +
+            `UID配置: ${JSON.stringify(getUidConfig(), null, 2) || '{}'}\n\n` +
+            `seelie accounts: ${accounts.map(a => accountLabel(a, displayNames)).join(', ')}`
+        );
+    }
+
+    // 注册右键菜单项
+    GM_registerMenuCommand('关联Seelie账号与游戏UID', promptConfigureUids);
+    GM_registerMenuCommand('修改API地址', promptEditApiUrl);
+    GM_registerMenuCommand('清除UID配置', clearUidConfig);
+    GM_registerMenuCommand('查看当前配置', showCurrentConfig);
 
 })();
