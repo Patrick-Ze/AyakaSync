@@ -212,3 +212,4 @@ config/*.yaml
 /index.json
 gen-for-seelie-import.json
 *-seelie-inventory.json
+.gi_device_fp.json

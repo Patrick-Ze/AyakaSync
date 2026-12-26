@@ -12,6 +12,8 @@ import requests
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from device_fp import build_genshin_headers, get_device_id, get_fp
+
 
 def get_path(path: str):
     cwd = os.path.dirname(os.path.abspath(__file__))
@@ -238,6 +240,41 @@ async def read_inventory_as_seelie_format(uid: str):
 
     result = {"inventory": inventory}
     return result
+
+
+@app.get("/characters/raw/{uid}", summary="根据UID获取用户角色列表及天赋技能等级 (米哈游API原始数据)")
+async def read_characters(uid: str):
+    if uid not in uid_config_data:
+        raise HTTPException(status_code=404, detail=f"User with uid {uid} not found in the known list")
+    cfg = uid_config_data[uid]
+    device_id = get_device_id()
+    fp = get_fp(device_id)
+    headers = build_genshin_headers(cfg["cookie"], fp, device_id)
+    api_url = "https://api-takumi.mihoyo.com/event/e20200928calculate/v1/sync/avatar/list"
+
+    characters = []
+    page = 1
+    while True:
+        payload = {
+            "element_attr_ids": [],
+            "weapon_cat_ids": [],
+            "page": page,
+            "size": 200,
+            "uid": uid,
+            "region": "cn_gf01",
+            "lang": "zh-cn",
+        }
+        r = requests.post(api_url, json=payload, headers=headers)
+        r.raise_for_status()
+        data = r.json()
+        if data.get("retcode") != 0:
+            raise Exception(f"API Error {data.get('retcode')}: {data.get('message')}")
+        avatar_list = data.get("data", {}).get("list", [])
+        characters.extend(avatar_list)
+        if len(avatar_list) < 200:
+            break
+        page += 1
+    return characters
 
 
 if __name__ == "__main__":
