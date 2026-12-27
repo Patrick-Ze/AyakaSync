@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Seelie背包物品同步
 // @namespace    http://seelie.me/
-// @version      2.0
+// @version      2.1
 // @description  通过 AyakaSync 获取背包与角色数据并自动同步到seelie
 // @author       Patrick-Ze
 // @match        https://seelie.me/*
@@ -14,19 +14,7 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-// v2.0 说明：
-// - 配置项不再硬编码：API 地址与 UID 映射存入 GM_setValue 持久化存储，
-//   通过 Tampermonkey 右键菜单修改（配置UID / 修改API地址 / 清除UID配置）。
-// - 「配置UID」会先扫描 seelie 页面 localStorage 的 accounts 键获取除 main 以外的
-//   账号列表（main 自动包含），然后为每个账号 prompt 提示输入对应的游戏 UID。
-//   示例 accounts: ["account-2", "account-4", "account-5"]
-// - 物品改用原始API /inventory/raw/{uid}（返回米游社素材id的 [{id, num, lack_num}]），
-//   映射不再依赖服务端 metadata，而是在脚本内从 seelie 页面运行时目录解析
-//   （document.querySelector('#app')._vnode.component.data.items）。
-//   该「页面运行时目录反查数字id」的做法参考自 https://github.com/KeyPJ/seelieEx
-//   （src/adapters/items.ts 的 getItemsFromPage/findItemMatch 与 genshin/hoyo.ts）。
-// - 新增角色/天赋同步：/characters/raw/{uid}（米游社原始角色格式），按 seelieEx
-//   genshin/seelie.ts 的合并语义（current 取接口值、goal/cons 只增不减）写入 `${account}-goals`。
+//「页面运行时目录反查数字id」的做法参考自 https://github.com/KeyPJ/seelieEx
 
 (function() {
     'use strict';
@@ -581,6 +569,9 @@
     // ====================================================================
 
     function createImporterButton() {
+        // 防止重复注入：先移除页面上已有的按钮（脚本可能被多次执行/load 事件重复触发）
+        document.querySelectorAll(`#${BUTTON_ID}`).forEach(el => el.remove());
+
         const button = document.createElement('button');
         button.id = BUTTON_ID;
         button.textContent = `同步背包与角色天赋`;
